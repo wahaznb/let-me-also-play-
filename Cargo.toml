@@ -25,6 +25,7 @@ uuid = { version = "1.6", features = ["v4"] }
 
 # File system
 dirs = "5.0"
+tempfile = "3.9"
 
 # Error handling
 anyhow = "1.0"
@@ -40,9 +41,6 @@ iced-x86 = "1.22"
 
 # MCP server (stdio + HTTP transports)
 axum = { version = "0.7", features = ["json"] }
-
-[dev-dependencies]
-tempfile = "3.9"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Linux perf_event_open sampling (no external perf binary, no root)

@@ -82,6 +82,70 @@ fn write_spec(dir: &Path, name: &str, value: Value) -> PathBuf {
     path
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn manifest_publish_failure_leaves_an_existing_output_untouched() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("game.exe");
+    let output = dir.path().join("patched.exe");
+    std::fs::write(&input, pe32()).unwrap();
+    std::fs::write(&output, b"previous output").unwrap();
+    let spec = write_spec(
+        dir.path(),
+        "spec.json",
+        serde_json::json!({
+            "schema_version": 1,
+            "patches": [{"address": "0x401000", "expected": "55", "replace": "90"}]
+        }),
+    );
+    let manifest = dir.path().join("m".repeat(256));
+    let result = run(&[
+        "patch",
+        "--game",
+        input.to_str().unwrap(),
+        "--output",
+        output.to_str().unwrap(),
+        "--spec",
+        spec.to_str().unwrap(),
+        "--manifest",
+        manifest.to_str().unwrap(),
+    ]);
+    assert!(!result.status.success());
+    assert_eq!(std::fs::read(&output).unwrap(), b"previous output");
+}
+
+#[test]
+fn refuses_to_clobber_an_unrelated_manifest() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("game.exe");
+    let output = dir.path().join("patched.exe");
+    let manifest = dir.path().join("undo.json");
+    std::fs::write(&input, pe32()).unwrap();
+    std::fs::write(&manifest, b"previous manifest").unwrap();
+    let spec = write_spec(
+        dir.path(),
+        "spec.json",
+        serde_json::json!({
+            "schema_version": 1,
+            "patches": [{"address": "0x401000", "expected": "55", "replace": "90"}]
+        }),
+    );
+    let result = run(&[
+        "patch",
+        "--game",
+        input.to_str().unwrap(),
+        "--output",
+        output.to_str().unwrap(),
+        "--spec",
+        spec.to_str().unwrap(),
+        "--manifest",
+        manifest.to_str().unwrap(),
+    ]);
+    assert!(!result.status.success());
+    assert!(!output.exists());
+    assert_eq!(std::fs::read(&manifest).unwrap(), b"previous manifest");
+}
+
 #[test]
 fn patch_then_unpatch_roundtrips_exact_bytes() {
     let dir = tempfile::tempdir().unwrap();
@@ -143,6 +207,21 @@ fn patch_then_unpatch_roundtrips_exact_bytes() {
     assert_eq!(report["patches_reverted"], 1);
     assert_eq!(report["sections_removed"], 0);
     assert_eq!(std::fs::read(&output).unwrap(), original);
+
+    let saved_manifest = std::fs::read(&manifest).unwrap();
+    let retry = run(&[
+        "patch",
+        "--game",
+        input.to_str().unwrap(),
+        "--output",
+        output.to_str().unwrap(),
+        "--spec",
+        spec.to_str().unwrap(),
+        "--json",
+    ]);
+    assert!(retry.status.success(), "{}", stderr(&retry));
+    assert_eq!(std::fs::read(&manifest).unwrap(), saved_manifest);
+    assert_eq!(std::fs::read(&output).unwrap(), patched);
 }
 
 #[test]

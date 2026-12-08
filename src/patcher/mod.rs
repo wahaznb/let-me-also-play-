@@ -18,7 +18,7 @@ pub(crate) mod pe;
 #[cfg(test)]
 mod test_support;
 
-use crate::backup::write_atomic;
+use crate::backup::{sync_parent, write_atomic, write_new_atomic};
 use crate::config::BinaryFormat;
 use crate::hash::sha256_hex;
 use anyhow::{bail, Context, Result};
@@ -94,7 +94,7 @@ pub struct NewSectionSpec {
 }
 
 /// One patch recorded in a manifest.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppliedPatch {
     pub address: u64,
     pub rva: u32,
@@ -107,7 +107,7 @@ pub struct AppliedPatch {
 }
 
 /// One appended section recorded in a manifest.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppliedSection {
     pub name: String,
     pub address: u64,
@@ -124,7 +124,7 @@ pub struct AppliedSection {
 }
 
 /// JSON manifest that makes a patch exactly reversible.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PatchManifest {
     pub schema_version: u32,
     pub tool_version: String,
@@ -389,11 +389,12 @@ impl Patcher {
         }
 
         let checksum_after = read_u32_checked(&output, pe.checksum_offset)?;
+        let (created_unix_secs, created_unix_nanos) = now_parts();
         let manifest = PatchManifest {
             schema_version: PATCH_MANIFEST_SCHEMA_VERSION,
             tool_version: env!("CARGO_PKG_VERSION").to_string(),
-            created_unix_secs: now_parts().0,
-            created_unix_nanos: now_parts().1,
+            created_unix_secs,
+            created_unix_nanos,
             name: spec.name.clone(),
             input_path: absolute(game_path),
             output_path: absolute(output_path),
@@ -439,18 +440,17 @@ impl Patcher {
         };
 
         manifest.validate()?;
-        let manifest_json =
-            serde_json::to_vec_pretty(&manifest).context("Failed to serialize patch manifest")?;
-
         if !dry_run {
-            if let Some(parent) = manifest_path.parent() {
-                std::fs::create_dir_all(parent).with_context(|| {
-                    format!("Failed to create manifest directory {}", parent.display())
-                })?;
-            }
+            publish_patch_manifest(&manifest_path, &manifest).with_context(|| {
+                format!("Failed to write patch manifest {}", manifest_path.display())
+            })?;
 
             write_atomic(output_path, &output, Some(game_path)).with_context(|| {
-                format!("Failed to write patched binary {}", output_path.display())
+                format!(
+                    "Failed to write patched binary {}; undo manifest retained at {}",
+                    output_path.display(),
+                    manifest_path.display()
+                )
             })?;
             let readback = std::fs::read(output_path)
                 .with_context(|| format!("Failed to verify {}", output_path.display()))?;
@@ -463,10 +463,6 @@ impl Patcher {
                     readback_sha
                 );
             }
-
-            write_atomic(&manifest_path, &manifest_json, None).with_context(|| {
-                format!("Failed to write patch manifest {}", manifest_path.display())
-            })?;
         }
 
         Ok(PatchReport {
@@ -1154,6 +1150,35 @@ fn ensure_backup_exists(path: &Path, expected_sha256: &str) -> Result<()> {
     Ok(())
 }
 
+fn publish_patch_manifest(path: &Path, manifest: &PatchManifest) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => {
+            let mut existing = load_patch_manifest(path)
+                .context("Manifest already exists; choose a different manifest path")?;
+            existing.created_unix_secs = manifest.created_unix_secs;
+            existing.created_unix_nanos = manifest.created_unix_nanos;
+            if existing != *manifest {
+                bail!("Manifest already exists for a different patch; choose a different manifest path");
+            }
+            #[cfg(unix)]
+            std::fs::File::open(path)?.sync_all()?;
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let bytes = serde_json::to_vec_pretty(manifest)?;
+            if bytes.len() as u64 > MAX_MANIFEST_BYTES {
+                bail!("Patch manifest exceeds the size limit for unpatch");
+            }
+            write_new_atomic(path, &bytes)?;
+        }
+        Err(error) => return Err(error.into()),
+    }
+    // Make the undo record durable before publishing the patched executable.
+    sync_parent(path)
+}
+
 fn load_patch_manifest(path: &Path) -> Result<PatchManifest> {
     let metadata = std::fs::symlink_metadata(path)
         .with_context(|| format!("Patch manifest not found: {}", path.display()))?;
@@ -1796,8 +1821,9 @@ mod tests {
                 note: None,
             }],
         };
+        let cave_manifest = dir.path().join("patch64-cave.json");
         let report = Patcher::new()
-            .apply_spec(&input, &output, &cave_spec, Some(&manifest), false)
+            .apply_spec(&input, &output, &cave_spec, Some(&cave_manifest), false)
             .unwrap();
         assert_eq!(report.sections[0].address, 0x0000_0001_4000_2000u64);
         let patched = std::fs::read(&output).unwrap();
@@ -1809,7 +1835,7 @@ mod tests {
             patched[0x404],
         ]);
         assert_eq!(entry as i64 + 5 + rel as i64, 0x0000_0001_4000_2000);
-        Patcher::unpatch(&manifest, Some(&output), false).unwrap();
+        Patcher::unpatch(&cave_manifest, Some(&output), false).unwrap();
         assert_eq!(std::fs::read(&output).unwrap(), original);
     }
 

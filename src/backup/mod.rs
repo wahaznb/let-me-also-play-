@@ -15,7 +15,7 @@
 use crate::hash::sha256_hex;
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -322,79 +322,57 @@ pub fn restore(target: &Path, manifest: Option<&Path>, dry_run: bool) -> Result<
 /// Used for patched outputs as well as restores, so a crash never leaves a
 /// truncated executable behind.
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8], perms_from: Option<&Path>) -> Result<()> {
+    stage_write(path, bytes, perms_from)?.persist(path)?;
+    if let Err(error) = sync_parent(path) {
+        warn!(
+            "Could not sync the directory for {}: {error}",
+            path.display()
+        );
+    }
+    Ok(())
+}
+
+/// Publish an undo record without replacing an existing record.
+pub(crate) fn write_new_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    stage_write(path, bytes, None)?.persist_noclobber(path)?;
+    Ok(())
+}
+
+fn parent_directory(path: &Path) -> Result<&Path> {
     let parent = path
         .parent()
         .context("Output path has no parent directory")?;
-    let file_name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .context("Output path has no usable file name")?;
+    Ok(if parent.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        parent
+    })
+}
 
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let temp_path = parent.join(format!(
-        ".{}.tmp-{}-{}",
-        file_name,
-        std::process::id(),
-        stamp
-    ));
-
-    let result = (|| -> Result<()> {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp_path)
-            .with_context(|| format!("Failed to create {}", temp_path.display()))?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        drop(file);
-
-        if let Some(source) = perms_from {
-            if let Ok(metadata) = fs::metadata(source) {
-                if let Err(error) = fs::set_permissions(&temp_path, metadata.permissions()) {
-                    warn!(
-                        "Could not copy permissions to {}: {error}",
-                        temp_path.display()
-                    );
-                }
-            }
-        }
-
-        #[cfg(windows)]
-        if path.exists() {
-            fs::remove_file(path)
-                .with_context(|| format!("Failed to replace existing {}", path.display()))?;
-        }
-
-        fs::rename(&temp_path, path).with_context(|| {
-            format!(
-                "Failed to move temporary file into place at {}",
-                path.display()
-            )
-        })?;
-
-        // Sync the parent directory so the rename is durable. A failure here
-        // does not undo the write, but it means the new name might not survive
-        // a crash, so it must not be silent.
-        #[cfg(unix)]
-        if let Ok(directory) = File::open(parent) {
-            if let Err(error) = directory.sync_all() {
-                warn!(
-                    "Could not sync directory {}; the rename may not be durable: {error}",
-                    parent.display()
-                );
-            }
-        }
-
-        Ok(())
-    })();
-
-    if result.is_err() {
-        let _ = fs::remove_file(&temp_path);
+fn stage_write(
+    path: &Path,
+    bytes: &[u8],
+    perms_from: Option<&Path>,
+) -> Result<tempfile::NamedTempFile> {
+    let parent = parent_directory(path)?;
+    let mut temp = tempfile::NamedTempFile::new_in(parent)
+        .with_context(|| format!("Failed to create temporary file in {}", parent.display()))?;
+    temp.write_all(bytes)?;
+    if let Some(source) = perms_from {
+        let permissions = fs::metadata(source)?.permissions();
+        temp.as_file().set_permissions(permissions)?;
     }
-    result
+    temp.as_file().sync_all()?;
+    Ok(temp)
+}
+
+pub(crate) fn sync_parent(path: &Path) -> Result<()> {
+    let parent = parent_directory(path)?;
+    #[cfg(unix)]
+    fs::File::open(parent)?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = parent;
+    Ok(())
 }
 
 fn read_verified_backup(record: &BackupRecord) -> Result<Vec<u8>> {
@@ -731,7 +709,7 @@ mod tests {
         let record = create(&target).unwrap();
 
         let mut contents = String::new();
-        File::open(record.manifest_path())
+        fs::File::open(record.manifest_path())
             .unwrap()
             .read_to_string(&mut contents)
             .unwrap();
