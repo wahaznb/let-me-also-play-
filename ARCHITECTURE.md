@@ -17,12 +17,12 @@ src/
 ├── decompiler/      Ghidra headless runner
 ├── profiler/        MangoHud CSV parsing and frame-time math
 ├── sampler/         Linux perf_event_open self-CPU sampling
-├── rea/             static dead-code analysis (the primary workflow)
-├── targets/         per-game detection
+├── rea/             static patch candidate generation
+├── targets/         per-game detection and community fix catalog
 └── mcp/             stdio + HTTP MCP transports
 ```
 
-## The primary path: REA
+## Binary experiments: REA
 
 ```text
 game.exe
@@ -37,13 +37,13 @@ iced-x86 linear sweep ──► DecodedInstruction stream
 candidate rules ──► Candidate { address, original, replacement, kind }
    │
    ▼
-PatchSpec (expected bytes + target hash)
+PatchSpec (expected bytes + target hash) ──► review
    │
    ▼
 Patcher ──► bounds check ──► expected-byte check ──► section check
    │
    ▼
-atomic write ──► patched copy + manifest
+publish undo manifest ──► publish patched copy
    │
    ▼
 revert ──► verify patched hash + bytes ──► restore original bytes
@@ -56,7 +56,8 @@ instruction moves and no relocation table is needed.
 The linear sweep is the main limitation. It decodes executable sections without
 building a control-flow graph, so a byte pattern inside embedded data can look
 like an instruction. That is why every candidate is reported with its address
-and why the tool never applies a patch without an explicit `--output`.
+and why REA only reports or exports candidates. The separate `patch --spec`
+command applies the exact entries kept in the reviewed spec.
 
 ## Patch spec and manifest
 

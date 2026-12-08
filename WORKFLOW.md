@@ -1,7 +1,13 @@
 # Workflow
 
-This is the loop I actually use: scan, review, patch a copy, test, and keep the
-manifest. No step depends on a measurement, and no step requires an AI agent.
+For a gameplay issue, start with `game-opt-tool fixes deus-ex`. Pick the entry
+that matches the symptom and test one change at a time. For example, compare
+the existing renderer with a community renderer at the same resolution,
+frame cap, save and route. Use repeated runs with `compare` and check the
+scene for visual or gameplay regressions before keeping a change.
+
+For a binary experiment: scan, review, patch a copy, test, and keep the
+manifest.
 
 ## 1. Pick a file and protect it
 
@@ -33,8 +39,9 @@ Use `--json` when you want to script the review.
 ./target/release/game-opt-tool rea --game /tmp/Game.exe --spec-only > /tmp/rea.json
 ```
 
-The spec contains the exact expected bytes and the input SHA-256. If the file is
-not the one that was scanned, the patcher will refuse it.
+The spec contains the exact expected bytes and the input SHA-256. If it
+contains `null`, the scan found no candidates. Otherwise the patcher will
+refuse a binary that does not match the scanned file.
 
 At this point you have three choices:
 
@@ -45,13 +52,15 @@ At this point you have three choices:
 ## 4. Apply to a copy
 
 ```bash
-./target/release/game-opt-tool rea \
+./target/release/game-opt-tool patch \
   --game /tmp/Game.exe \
+  --spec /tmp/rea.json \
   --output /tmp/Game-patched.exe \
   --manifest /tmp/Game.rea.json
 ```
 
-The original copy is unchanged. The manifest records every byte that changed.
+The input copy is unchanged. The undo manifest is published before the patched
+copy and records the changes needed to undo it.
 
 ## 5. Test behavior
 

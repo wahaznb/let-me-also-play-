@@ -86,6 +86,27 @@ fn write_fixture(dir: &Path) -> std::path::PathBuf {
     input
 }
 
+fn apply_reviewed_spec(input: &Path, patched: &Path, manifest: &Path, keep: usize) -> Output {
+    let spec_output = run(&["rea", "--game", input.to_str().unwrap(), "--spec-only"]);
+    assert!(spec_output.status.success(), "{}", stderr(&spec_output));
+    let mut spec = json(&spec_output);
+    spec["patches"].as_array_mut().unwrap().truncate(keep);
+    let path = input.with_extension("json");
+    std::fs::write(&path, serde_json::to_vec(&spec).unwrap()).unwrap();
+    run(&[
+        "patch",
+        "--game",
+        input.to_str().unwrap(),
+        "--output",
+        patched.to_str().unwrap(),
+        "--manifest",
+        manifest.to_str().unwrap(),
+        "--spec",
+        path.to_str().unwrap(),
+        "--json",
+    ])
+}
+
 #[test]
 fn rea_json_includes_the_candidate_list() {
     let dir = tempfile::tempdir().unwrap();
@@ -130,13 +151,7 @@ fn rea_spec_only_prints_a_guarded_patch_spec() {
     let dir = tempfile::tempdir().unwrap();
     let input = write_fixture(dir.path());
 
-    let output = run(&[
-        "rea",
-        "--game",
-        input.to_str().unwrap(),
-        "--spec-only",
-        "--json",
-    ]);
+    let output = run(&["rea", "--game", input.to_str().unwrap(), "--spec-only"]);
     assert!(output.status.success(), "stderr: {}", stderr(&output));
 
     let spec = json(&output);
@@ -151,6 +166,56 @@ fn rea_spec_only_prints_a_guarded_patch_spec() {
 }
 
 #[test]
+fn rea_will_not_apply_an_unreviewed_scan() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = write_fixture(dir.path());
+    let patched = dir.path().join("patched.exe");
+    let result = run(&[
+        "rea",
+        "--game",
+        input.to_str().unwrap(),
+        "--output",
+        patched.to_str().unwrap(),
+    ]);
+    assert!(!result.status.success());
+    assert!(stderr(&result).contains("patch --spec"));
+    assert!(!patched.exists());
+}
+
+#[test]
+fn rea_labels_inline_data_matches_as_unverified() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("inline-data.exe");
+    let mut bytes = pe64();
+    // Entry point reads an inline table entry and returns. The first two data
+    // bytes happen to decode as a self-move.
+    bytes[TEXT_OFFSET..TEXT_OFFSET + 10]
+        .copy_from_slice(&[0x0f, 0xb6, 0x05, 1, 0, 0, 0, 0xc3, 0x88, 0xc0]);
+    std::fs::write(&input, bytes).unwrap();
+    let result = run(&["rea", "--game", input.to_str().unwrap(), "--json"]);
+    assert!(result.status.success(), "{}", stderr(&result));
+    let report = json(&result);
+    assert_eq!(report["candidates"][0]["address"], ENTRY_VA + 8);
+    assert_eq!(report["code_locations_verified"], false);
+}
+
+#[test]
+fn rea_spec_only_reports_no_spec_as_json_null() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = write_fixture(dir.path());
+    let result = run(&[
+        "rea",
+        "--game",
+        input.to_str().unwrap(),
+        "--max-bytes",
+        "0",
+        "--spec-only",
+    ]);
+    assert!(result.status.success(), "{}", stderr(&result));
+    assert!(json(&result).is_null());
+}
+
+#[test]
 fn rea_apply_then_revert_restores_exact_bytes() {
     let dir = tempfile::tempdir().unwrap();
     let input = write_fixture(dir.path());
@@ -158,22 +223,10 @@ fn rea_apply_then_revert_restores_exact_bytes() {
     let manifest = dir.path().join("rea-fixture.patch.json");
     let original = pe64();
 
-    let output = run(&[
-        "rea",
-        "--game",
-        input.to_str().unwrap(),
-        "--output",
-        patched.to_str().unwrap(),
-        "--manifest",
-        manifest.to_str().unwrap(),
-        "--json",
-    ]);
+    let output = apply_reviewed_spec(&input, &patched, &manifest, 1);
     assert!(output.status.success(), "stderr: {}", stderr(&output));
     let report = json(&output);
-    assert_eq!(
-        report["notes"][0],
-        "Applied 2 patch(es) from REA candidates."
-    );
+    assert_eq!(report["patches_applied"], 1);
     assert!(patched.exists());
     assert!(manifest.exists());
 
@@ -181,7 +234,7 @@ fn rea_apply_then_revert_restores_exact_bytes() {
     assert_ne!(patched_bytes, original);
     assert_eq!(
         &patched_bytes[TEXT_OFFSET..TEXT_OFFSET + 5],
-        &[0x0F, 0x1F, 0x00, 0x66, 0x90]
+        &[0x0F, 0x1F, 0x00, 0xEB, 0x00]
     );
 
     let output = run(&[
@@ -195,7 +248,7 @@ fn rea_apply_then_revert_restores_exact_bytes() {
     ]);
     assert!(output.status.success(), "stderr: {}", stderr(&output));
     let revert = json(&output);
-    assert_eq!(revert["patches_reverted"], 2);
+    assert_eq!(revert["patches_reverted"], 1);
     assert_eq!(std::fs::read(&patched).unwrap(), original);
 }
 
@@ -208,16 +261,7 @@ fn rea_revert_uses_the_game_override_for_a_moved_copy() {
     let manifest = dir.path().join("rea-fixture.patch.json");
     let original = pe64();
 
-    let output = run(&[
-        "rea",
-        "--game",
-        input.to_str().unwrap(),
-        "--output",
-        patched.to_str().unwrap(),
-        "--manifest",
-        manifest.to_str().unwrap(),
-        "--json",
-    ]);
+    let output = apply_reviewed_spec(&input, &patched, &manifest, 2);
     assert!(output.status.success(), "stderr: {}", stderr(&output));
 
     // The manifest records `patched`; reverting the moved copy must use the
@@ -244,16 +288,7 @@ fn rea_refuses_a_target_that_does_not_match_the_spec_guard() {
     let patched = dir.path().join("rea-fixture.patched.exe");
     let manifest = dir.path().join("rea-fixture.patch.json");
 
-    let output = run(&[
-        "rea",
-        "--game",
-        input.to_str().unwrap(),
-        "--output",
-        patched.to_str().unwrap(),
-        "--manifest",
-        manifest.to_str().unwrap(),
-        "--json",
-    ]);
+    let output = apply_reviewed_spec(&input, &patched, &manifest, 2);
     assert!(output.status.success(), "stderr: {}", stderr(&output));
 
     // Corrupt a guarded byte, then try to revert. The manifest check must

@@ -6,7 +6,7 @@ game**.
 ## What it does
 
 1. **Scans** executable PE sections with a linear iced-x86 sweep.
-2. **Finds** provably safe, length-preserving dead code:
+2. **Finds** length-preserving candidates at unverified locations:
    - True self-moves (for example `mov rax, rax`) → NOPs
    - Dead jumps (`jmp` to the immediately following instruction) → NOPs
 
@@ -22,9 +22,9 @@ not behavior-preserving.
 
 ## Why no measurement?
 
-The tool does not run the game or consume MangoHud data here. It only reports
-candidates that are provably safe from instruction semantics. Whether a
-candidate is worth keeping is your decision, and the optional `profile`,
+The tool does not run the game or consume MangoHud data here. Candidate
+locations are not verified as code. Confirm each location is a real
+instruction boundary before keeping its edit. The optional `profile`,
 `sample`, and `compare` commands are separate from this loop.
 
 ## Usage
@@ -35,10 +35,11 @@ game-opt-tool rea --game <path_to_game.exe>
 game-opt-tool rea --game <path_to_game.exe> --json
 
 # Generate a patch spec without applying it
-game-opt-tool rea --game <path.exe> --spec-only
+game-opt-tool rea --game <path.exe> --spec-only > reviewed.json
+# Review the entries and remove any you cannot confirm. null means no candidates.
 
 # Apply candidates to a copy and record the reversible manifest
-game-opt-tool rea --game <path.exe> \
+game-opt-tool patch --game <path.exe> --spec reviewed.json \
   --output ./patched.exe --manifest ./patched.patch.json
 
 # Revert a previous REA patch
@@ -67,7 +68,8 @@ Candidates (2):
 ## Safety guarantees
 
 - Every candidate is length-preserving (original bytes == replacement bytes).
-- The verified patcher writes atomically via temp file + rename.
+- The patcher publishes the undo manifest before writing the patched file.
+  It refuses to replace a different manifest at the same path.
 - A SHA-256 manifest records every byte change; `unpatch` restores the exact
   original.
 - REA always emits `allow_signed: false`, so the patcher refuses an

@@ -20,7 +20,6 @@ mod verifier;
 use anyhow::{bail, Context, Result};
 use clap::CommandFactory;
 use clap::Parser;
-use patcher::PatchReport;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use tracing::{error, info};
@@ -184,8 +183,7 @@ enum Command {
         json: bool,
     },
 
-    /// Static reverse-engineering analysis: find safe, length-preserving
-    /// optimization candidates and (optionally) patch them. No measurement.
+    /// Scan for length-preserving patch candidates to review. No measurement.
     Rea {
         /// Path to the game executable (the patched copy with --revert)
         #[arg(short, long)]
@@ -195,20 +193,20 @@ enum Command {
         #[arg(long, default_value = "1048576")]
         max_bytes: usize,
 
-        /// Print the generated patch spec but do not apply it
+        /// Print only the candidate spec as JSON, or null if none were found
         #[arg(long)]
         spec_only: bool,
 
-        /// Output path for the patched executable
-        #[arg(short, long)]
+        // Keep parsing the former flag to explain the migration.
+        #[arg(short, long, hide = true)]
         output: Option<std::path::PathBuf>,
 
-        /// Write the patch manifest here instead of next to the output
+        /// Patch manifest to use with --revert
         #[arg(long)]
         manifest: Option<std::path::PathBuf>,
 
         /// Revert the patch recorded in --manifest instead of applying one
-        #[arg(long)]
+        #[arg(long, conflicts_with = "spec_only")]
         revert: bool,
 
         /// Print machine-readable JSON instead of text
@@ -231,6 +229,15 @@ enum Command {
         dry_run: bool,
 
         /// Print machine-readable JSON instead of text
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// List source-linked fixes and experiments for a supported game
+    Fixes {
+        /// Game name (currently: deus-ex)
+        game: String,
+        /// Print the catalog as JSON
         #[arg(long)]
         json: bool,
     },
@@ -419,7 +426,6 @@ async fn dispatch(cli: Cli) -> Result<()> {
                     manifest.as_deref(),
                     dry_run,
                     json,
-                    false,
                 )?;
             } else if dry_run || json || manifest.is_some() {
                 bail!(
@@ -449,17 +455,22 @@ async fn dispatch(cli: Cli) -> Result<()> {
             revert,
             json,
         }) => {
+            if output.is_some() {
+                bail!("REA no longer applies an unreviewed scan. Export with rea --spec-only, review the spec, then use patch --spec <file>.");
+            }
             info!("REA scan on {:?}", game);
-            rea_command(
-                &game,
-                max_bytes,
-                spec_only,
-                output.as_deref(),
-                manifest.as_deref(),
-                revert,
-                json,
-            )
-            .await?;
+            if revert {
+                rea_revert(&game, manifest.as_deref(), json)?;
+            } else if manifest.is_some() {
+                bail!(
+                    "REA --manifest requires --revert; use patch --spec to apply a reviewed spec"
+                );
+            } else {
+                rea_command(&game, max_bytes, spec_only, json)?;
+            }
+        }
+        Some(Command::Fixes { game, json }) => {
+            targets::fixes::print(&game, json)?;
         }
         Some(Command::Verify { original, patched }) => {
             info!("Verifying: {:?} vs {:?}", original, patched);
@@ -508,109 +519,42 @@ async fn dispatch(cli: Cli) -> Result<()> {
     Ok(())
 }
 
-/// REA: static analysis → candidate detection → optional patch.
-async fn rea_command(
-    game: &std::path::Path,
-    max_bytes: usize,
-    spec_only: bool,
-    output: Option<&std::path::Path>,
-    manifest: Option<&std::path::Path>,
-    revert: bool,
-    json: bool,
-) -> Result<()> {
-    use rea::{analyze, patch::build_patch_spec};
-
-    if revert {
-        return rea_revert(game, manifest, json);
-    }
-
+fn rea_command(game: &Path, max_bytes: usize, spec_only: bool, json: bool) -> Result<()> {
     let game_info = game::GameInfo::from_path(game)?;
-    let (candidates, mut report) = analyze(&game_info, max_bytes)?;
-
-    if !json {
-        print_rea_scan(&game_info, &report);
-    }
-
-    if report.candidates_total == 0 {
-        report
-            .notes
-            .push("No candidates; nothing to patch.".to_string());
-        if json {
-            println!("{}", serde_json::to_string_pretty(&report)?);
-        } else {
-            println!("\nNo safe candidates found in the scanned regions.");
-        }
-        return Ok(());
-    }
-
-    if !json {
-        print_rea_candidates(&report);
-    }
-
-    let target_sha256 = Some(crate::hash::sha256_hex(&std::fs::read(&game_info.path)?));
-    let spec = build_patch_spec(
+    let (mut report, target_sha256) = rea::analyze(&game_info, max_bytes)?;
+    let spec = rea::patch::build_patch_spec(
         Some(format!(
             "rea-{}",
             game_info.name.to_lowercase().replace(' ', "-")
         )),
-        target_sha256,
+        Some(target_sha256),
         false,
-        &candidates,
+        &report.candidates,
     )?;
-
-    let Some(spec) = spec else {
-        report
-            .notes
-            .push("No candidates after validation.".to_string());
-        if json {
-            println!("{}", serde_json::to_string_pretty(&report)?);
-        }
-        return Ok(());
-    };
-
-    let spec_json = serde_json::to_string_pretty(&spec)?;
-    report.patch_spec = Some(spec_json.clone());
-
     if spec_only {
-        if json {
-            println!("{}", spec_json);
-        } else {
-            println!("\nPatch spec (not applied):\n{}", spec_json);
-        }
+        println!("{}", serde_json::to_string_pretty(&spec)?);
         return Ok(());
     }
-
-    let Some(output) = output else {
-        if json {
-            println!("{}", serde_json::to_string_pretty(&report)?);
-        } else {
-            println!("\nNo --output given; nothing was applied.");
-            println!("Use --spec-only to print the patch spec, or --output <copy> to apply it.");
-        }
-        return Ok(());
-    };
-
-    let patch_report = apply_rea_spec(&game_info.path, output, manifest, &spec_json, json).await?;
-    report.patch_path = Some(patch_report.output_path.display().to_string());
-    report.manifest_path = Some(patch_report.manifest_path.display().to_string());
-    report.notes.push(format!(
-        "Applied {} patch(es) from REA candidates.",
-        patch_report.patches_applied
-    ));
-
+    if spec.is_none() {
+        report
+            .notes
+            .push("No candidates; nothing to patch.".to_string());
+    }
     if json {
+        report.patch_spec = spec
+            .as_ref()
+            .map(serde_json::to_string_pretty)
+            .transpose()?;
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
-        println!(
-            "\nREA patch written to {}.",
-            patch_report.output_path.display()
-        );
-        println!("Manifest: {}", patch_report.manifest_path.display());
-        println!(
-            "Revert with: game-opt-tool rea --game {} --revert --manifest {}",
-            patch_report.output_path.display(),
-            patch_report.manifest_path.display()
-        );
+        print_rea_scan(&game_info, &report);
+        if spec.is_some() {
+            print_rea_candidates(&report);
+            println!("Export with --spec-only, review the entries, then apply with patch --spec.");
+        }
+        for note in &report.notes {
+            println!("Note: {note}");
+        }
     }
     Ok(())
 }
@@ -675,28 +619,6 @@ fn print_rea_candidates(report: &rea::ReaReport) {
     );
 }
 
-/// Apply a generated spec to a copy, using a short-lived temp file because the
-/// patcher reads specs from disk.
-async fn apply_rea_spec(
-    game_path: &Path,
-    output: &Path,
-    manifest: Option<&Path>,
-    spec_json: &str,
-    json: bool,
-) -> Result<PatchReport> {
-    let spec_path = std::env::temp_dir().join(format!(
-        "rea-{}-{}.spec.json",
-        std::process::id(),
-        game_path.file_name().unwrap_or_default().to_string_lossy()
-    ));
-    tokio::fs::write(&spec_path, spec_json).await?;
-
-    let result = patch_with_spec(game_path, output, &spec_path, manifest, false, json, json);
-    let _ = tokio::fs::remove_file(&spec_path).await;
-
-    result
-}
-
 fn is_deus_ex(path: &Path) -> bool {
     // Check if this looks like a Deus Ex installation, or the executable itself.
     path.join("System").join("DeusEx.exe").exists()
@@ -730,8 +652,7 @@ fn patch_with_spec(
     manifest_path: Option<&Path>,
     dry_run: bool,
     json: bool,
-    quiet: bool,
-) -> Result<PatchReport> {
+) -> Result<()> {
     use patcher::{PatchSpec, Patcher};
 
     if !game_path.exists() {
@@ -773,13 +694,9 @@ fn patch_with_spec(
     let patcher = Patcher::new();
     let report = patcher.apply_spec(game_path, output_path, &spec, manifest_path, dry_run)?;
 
-    if quiet {
-        return Ok(report);
-    }
-
     if json {
         println!("{}", serde_json::to_string_pretty(&report)?);
-        return Ok(report);
+        return Ok(());
     }
 
     let action = if dry_run { "Would apply" } else { "Applied" };
@@ -816,7 +733,7 @@ fn patch_with_spec(
             patch.address, patch.section, patch.before_hex, patch.after_hex
         );
     }
-    Ok(report)
+    Ok(())
 }
 
 fn unpatch_command(

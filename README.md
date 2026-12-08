@@ -1,13 +1,12 @@
 # Game Opt Tool
 
-A local command-line tool for one narrow job: take a game executable you own,
-find a few instruction-level changes that can be made safely **without running
-or measuring the game**, apply them to a copy, and keep a manifest that can undo
-every byte.
+A local command-line tool for investigating and testing fixes for single-player
+games you own. Start with community fixes for the symptom you see, then use the
+optional frame-time tools to check whether a change helped.
 
-It is a static candidate finder, not an FPS booster. The analyzer only removes
-demonstrably dead instructions from PE x86/x86-64 binaries. It never launches
-the game, reads a frame-time log, or claims a speedup.
+For binary experiments, REA proposes length-preserving edits in PE x86/x86-64
+files. Review the proposed locations before applying a spec to a copy. REA
+never launches the game, measures frame times, or proves a speedup.
 
 ```text
 scan → review candidates → emit guarded patch spec → patch a copy → manifest → exact revert
@@ -56,7 +55,7 @@ PE executable sections
 instruction stream + data skips
 ```
 
-### 3. Propose only provably dead instructions
+### 3. Propose instruction patterns for review
 
 The catalog is deliberately small:
 
@@ -103,8 +102,8 @@ address, the PE section, the expected bytes, and the target SHA-256.
 
 ### 5. Apply to a copy and back up anything you overwrite
 
-The recommended command writes to a **separate output path**, so the original
-game executable is untouched.
+Pass the exact reviewed file to `patch --spec`. Use a **separate output path**
+so the original game executable is untouched.
 
 ```text
 original .exe ──────────────► unchanged
@@ -114,9 +113,11 @@ original .exe ──────────────► unchanged
 ```
 
 If the output path already exists, it is backed up first with a SHA-256 record.
-Writes use a temporary file, `fsync`, and rename, so a crash cannot leave a
-half-written executable. Signed PE binaries are refused by default because
-patching would invalidate the signature.
+The undo manifest is published before the patched file. A different existing
+manifest is never overwritten. If the executable write fails after the manifest
+is published, the manifest is retained and an identical retry can reuse it.
+Signed PE binaries are refused by default because patching would invalidate the
+signature.
 
 ### 6. Record and revert
 
@@ -144,6 +145,9 @@ cargo build --release --bins
 # Check the environment (no game required)
 ./target/release/game-opt-tool doctor
 
+# Find potential fixes and how to check them
+./target/release/game-opt-tool fixes deus-ex
+
 # Work on a copy while testing
 cp "/path/to/your/game/Game.exe" /tmp/Game.exe
 
@@ -153,12 +157,14 @@ cp "/path/to/your/game/Game.exe" /tmp/Game.exe
 # 2. Machine-readable report
 ./target/release/game-opt-tool rea --game /tmp/Game.exe --json
 
-# 3. Inspect the generated spec without applying it
-./target/release/game-opt-tool rea --game /tmp/Game.exe --spec-only
+# 3. Export candidates, then edit the spec to keep only reviewed entries
+./target/release/game-opt-tool rea --game /tmp/Game.exe --spec-only > /tmp/Game.reviewed.json
+# If the result is null, there are no candidates; stop here.
 
-# 4. Apply to a separate copy with a named manifest
-./target/release/game-opt-tool rea \
+# 4. Apply the reviewed spec to a separate copy with a named manifest
+./target/release/game-opt-tool patch \
   --game /tmp/Game.exe \
+  --spec /tmp/Game.reviewed.json \
   --output /tmp/Game-patched.exe \
   --manifest /tmp/Game.rea.json
 
@@ -182,7 +188,8 @@ Optional backup commands for a file you intend to overwrite in place:
 
 | Command | What it does today |
 |---------|--------------------|
-| `rea --game <path> [--json] [--spec-only] [--output <file>] [--manifest <json>] [--revert]` | **Primary workflow.** Static scan for safe dead-code candidates; optional guarded patch to a copy and exact revert. No measurement. |
+| `fixes <game> [--json]` | Offline catalog of source-linked community fixes, with suggested checks. Currently covers Deus Ex (2000) only. |
+| `rea --game <path> [--json] [--spec-only]` | Static scan for unverified candidates. Export with `--spec-only`, then use `patch --spec` to apply reviewed edits. |
 | `unpatch --manifest <json> [--game <file>] [--dry-run]` | Reverts the exact byte changes recorded in a patch manifest. |
 | `backup --game <file> [--list] [--verify]` | Creates, lists, or verifies SHA-256 backups. |
 | `revert --game <file> [--backup <manifest>] [--dry-run]` | Restores the newest or a specific verified backup. |
@@ -213,9 +220,10 @@ Optional backup commands for a file you intend to overwrite in place:
 
 ## What "safe" means, and what it does not mean
 
-**Safe here means:** the replacement is provably equivalent at the instruction
-level for the emitted candidate classes, is the same byte length, and is
-guarded by the exact bytes that were scanned.
+**What the tool checks:** replacements are the same byte length, and the exact
+scanned bytes must match before a replacement can be applied. REA's JSON
+reports mark code locations as unverified. The patterns are only meaningful
+when decoded at real instruction boundaries.
 
 **Safe does not mean:**
 
@@ -278,6 +286,11 @@ back to placeholder pseudocode. Each invocation re-analyzes the binary, which
 takes roughly 20–30 seconds for Deus Ex. See [INSTALL.md](INSTALL.md) for the
 portable Ghidra/JDK setup.
 
+Headless analysis defaults to a 600-second timeout. For large binaries, set
+`GAME_OPT_GHIDRA_TIMEOUT` to a positive number of seconds or `unlimited` before
+starting the command. Unlimited analysis can consume CPU and memory indefinitely.
+The separate per-function decompiler still has its own 120-second limit.
+
 ## MCP server
 
 The tool can expose the same validated commands over MCP, so an MCP client can
@@ -314,7 +327,8 @@ blocks DNS-rebinding attempts against the local port.
 | `doctor` prerequisite checks | **Working** |
 | Backup with SHA-256 + JSON manifest | **Working, tested** |
 | Revert with checksum verification and atomic write | **Working, tested** |
-| Static REA analysis (`rea`) | **Working, tested** — PE + x86/x64, length-preserving candidates, JSON reports, reversible apply |
+| Community fix catalog (`fixes`) | **Working, tested** — source links and verification ideas for Deus Ex (2000) |
+| Static REA analysis (`rea`) | **Working, tested** — PE + x86/x64, unverified candidates, JSON reports, reviewed-spec export |
 | Frame-time profiling from MangoHud CSV | **Working, tested** — optional |
 | A/B log comparison | **Working, tested** — optional |
 | Per-function CPU sampling (`sample`) | **Working on Linux** — real `perf_event_open` self-CPU samples, no `sudo` |
@@ -339,7 +353,7 @@ no log is available, and `verify` never reports a changed binary as runtime-safe
 cargo test
 ```
 
-Current suite: **220 tests passing, 1 ignored**. The ignored test is the real
+The default suite skips the real
 Ghidra decompilation check; it needs Ghidra, JDK 25, and a game binary.
 
 The suite covers SHA-256 vectors, backup/restore round-trips, tampered and

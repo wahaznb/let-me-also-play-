@@ -85,8 +85,43 @@ impl Workspace {
     }
 }
 
-/// Hard limit for a single headless decompilation.
+/// Default limit for a single headless analysis.
 const GHIDRA_TIMEOUT: Duration = Duration::from_secs(600);
+
+fn parse_ghidra_timeout(value: Option<&str>) -> Result<Option<Duration>> {
+    match value {
+        None => Ok(Some(GHIDRA_TIMEOUT)),
+        Some("unlimited") => Ok(None),
+        Some(value) => {
+            let seconds: u64 = value.parse().context(
+                "GAME_OPT_GHIDRA_TIMEOUT must be a positive number of seconds or unlimited",
+            )?;
+            if seconds == 0 {
+                bail!("GAME_OPT_GHIDRA_TIMEOUT must be positive or unlimited");
+            }
+            Ok(Some(Duration::from_secs(seconds)))
+        }
+    }
+}
+
+async fn run_headless(command: &mut Command) -> Result<std::process::Output> {
+    let configured = std::env::var("GAME_OPT_GHIDRA_TIMEOUT").ok();
+    match parse_ghidra_timeout(configured.as_deref())? {
+        Some(duration) => tokio::time::timeout(duration, command.output())
+            .await
+            .map_err(|_| {
+                anyhow::anyhow!(
+                    "Ghidra headless timed out after {} seconds",
+                    duration.as_secs()
+                )
+            })?
+            .context("Failed to run Ghidra headless analyzer"),
+        None => command
+            .output()
+            .await
+            .context("Failed to run Ghidra headless analyzer"),
+    }
+}
 
 /// The Java post-script embedded in the binary.
 ///
@@ -374,19 +409,15 @@ impl Decompiler {
             prepend_path(&mut command, &java_home.join("bin"));
         }
 
-        let run = tokio::time::timeout(GHIDRA_TIMEOUT, command.output()).await;
+        let run = run_headless(&mut command).await;
         let result = match run {
-            Ok(Ok(output)) => {
+            Ok(output) => {
                 let stdout = String::from_utf8_lossy(&output.stdout);
                 let stderr = String::from_utf8_lossy(&output.stderr);
                 self.interpret_output(address, output.status, &stdout, &stderr, &output_path)
                     .await
             }
-            Ok(Err(error)) => Err(error).context("Failed to run Ghidra headless analyzer"),
-            Err(_) => Err(anyhow::anyhow!(
-                "Ghidra headless timed out after {} seconds",
-                GHIDRA_TIMEOUT.as_secs()
-            )),
+            Err(error) => Err(error),
         };
 
         // The temporary project can be large; never leave it behind.
@@ -514,9 +545,9 @@ impl Decompiler {
             prepend_path(&mut command, &java_home.join("bin"));
         }
 
-        let run = tokio::time::timeout(GHIDRA_TIMEOUT, command.output()).await;
+        let run = run_headless(&mut command).await;
         let result = match run {
-            Ok(Ok(output)) => {
+            Ok(output) => {
                 if let Ok(content) = tokio::fs::read_to_string(&output_path).await {
                     parse_function_list(&content)
                 } else {
@@ -530,11 +561,7 @@ impl Decompiler {
                     ))
                 }
             }
-            Ok(Err(error)) => Err(error).context("Failed to run Ghidra headless analyzer"),
-            Err(_) => Err(anyhow::anyhow!(
-                "Ghidra headless timed out after {} seconds",
-                GHIDRA_TIMEOUT.as_secs()
-            )),
+            Err(error) => Err(error),
         };
 
         workspace.cleanup().await;
@@ -763,6 +790,21 @@ fn tail(stdout: &str, stderr: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ghidra_timeout_accepts_an_explicit_unlimited_mode() {
+        assert_eq!(
+            parse_ghidra_timeout(None).unwrap(),
+            Some(Duration::from_secs(600))
+        );
+        assert_eq!(parse_ghidra_timeout(Some("unlimited")).unwrap(), None);
+        assert_eq!(
+            parse_ghidra_timeout(Some("1200")).unwrap(),
+            Some(Duration::from_secs(1200))
+        );
+        assert!(parse_ghidra_timeout(Some("0")).is_err());
+        assert!(parse_ghidra_timeout(Some("invalid")).is_err());
+    }
 
     const SAMPLE: &str = "\
 GAME_OPT_NAME\tentry

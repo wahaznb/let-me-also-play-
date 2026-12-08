@@ -6,6 +6,7 @@
 
 use crate::game::GameInfo;
 pub mod deus_ex;
+pub(crate) mod fixes;
 
 /// Detect a known game and load its shared configuration.
 pub fn detect_game(game_path: &std::path::Path) -> anyhow::Result<GameInfo> {

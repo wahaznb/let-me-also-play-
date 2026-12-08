@@ -1,15 +1,15 @@
 //! Static optimization-candidate detection.
 //!
 //! REA does not measure anything. It scans a decoded instruction stream and
-//! flags *provably behavior-preserving* simplifications that are safe to apply
-//! without ever running the game:
+//! flags instruction patterns for review. Their locations may be data or
+//! padding and must be checked before applying a patch:
 //!
 //! * **dead_code** — instructions that provably do nothing and can be
 //!   NOP-removed.
 //!
 //! Every candidate is length-preserving: the replacement is exactly as many
 //! bytes as the original, so no relocation or following instruction shifts.
-//! This is what makes the patch safe to apply with the verified Patcher.
+//! This keeps following offsets unchanged.
 //!
 //! Self-moves are filtered by operand width and mode. In 64-bit mode a 32-bit
 //! write zero-extends into the full register, so `mov eax, eax` is not a no-op.
@@ -47,7 +47,7 @@ impl CandidateKind {
     }
 }
 
-/// One safe, length-preserving patch candidate.
+/// One length-preserving patch candidate at an unverified location.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Candidate {
     pub kind: CandidateKind,
@@ -76,7 +76,7 @@ impl Candidate {
     }
 }
 
-/// Find all safe candidates in a decoded instruction stream.
+/// Find candidate patterns in a decoded instruction stream.
 ///
 /// `bitness` must match the decoder's mode (32 or 64). It matters for
 /// self-moves: in 64-bit mode, a 32-bit `mov eax, eax` zero-extends into RAX,

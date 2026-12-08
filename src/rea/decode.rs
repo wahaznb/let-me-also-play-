@@ -5,9 +5,8 @@
 //!
 //! The sweep is linear (top to bottom). When it hits a byte that does not
 //! decode to a valid instruction it records a single-byte "data" skip and
-//! continues, so a stray data blob cannot desync the rest of the scan. This
-//! is a candidate *scanner*, not a control-flow-accurate disassembler, and the
-//! report says so.
+//! continues. Data that decodes successfully can still hide real instruction
+//! boundaries or look like valid code.
 
 use iced_x86::{Decoder, DecoderOptions, Instruction, OpKind, Register};
 

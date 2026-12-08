@@ -5,9 +5,9 @@ exist yet, in rough order of usefulness.
 
 ## Next
 
-- **More candidate rules for `rea`.** The current set is two rules. Any addition
-  has to be provably length-preserving and behavior-preserving; "probably dead"
-  is not enough.
+- **Community fixes and measurement.** Expand the source-linked `fixes`
+  catalog with symptom, version, and compatibility notes. Record repeated,
+  matched captures before recommending a change for performance.
 - **Control-flow awareness.** The linear sweep cannot tell code from data. A
   proper disassembly pass would cut false positives, at the cost of a much
   larger analyzer.
@@ -23,6 +23,8 @@ exist yet, in rough order of usefulness.
   deliberately does not do.
 - **Multi-run comparison.** `compare` treats one pair of logs as one sample.
   Run-to-run variance should be reported explicitly.
+- **More REA candidate rules.** Add rules after establishing how to confirm code
+  locations. Instruction semantics alone are insufficient.
 - **GPU and off-CPU attribution.** The sampler sees self CPU time only.
   Frame-duration data from MangoHud stays a separate input.
 - **Chunked backups.** Backups are full copies. Very large games would benefit

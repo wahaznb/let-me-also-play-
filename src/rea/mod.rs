@@ -3,10 +3,8 @@
 //! REA is the "analyze → decide → patch" loop without any measurement:
 //!
 //! 1. **analyze** — linear-sweep the executable sections with `iced-x86`.
-//! 2. **decide** — flag *provably safe* dead code. Every candidate is
-//!    length-preserving.
-//! 3. **patch** — emit a `PatchSpec` and apply it with the verified Patcher,
-//!    which backs up the original, writes atomically, and records a manifest.
+//! 2. **decide** — propose length-preserving edits at unverified code locations.
+//! 3. **patch** — emit a `PatchSpec` for review and separate application.
 //! 4. **revert** — `unpatch` restores exactly, byte for byte.
 //!
 //! No game is launched. No timing is measured. The sweep is linear, not
@@ -43,6 +41,7 @@ pub struct ReaReport {
     pub executable: String,
     pub sections_scanned: Vec<ScannedSection>,
     pub candidates_total: usize,
+    pub code_locations_verified: bool,
     #[serde(default)]
     pub candidates: Vec<candidates::Candidate>,
     pub candidates_by_kind: std::collections::HashMap<String, usize>,
@@ -63,6 +62,7 @@ impl ReaReport {
             executable: game.path.display().to_string(),
             sections_scanned: Vec::new(),
             candidates_total: 0,
+            code_locations_verified: false,
             candidates: Vec::new(),
             candidates_by_kind: std::collections::HashMap::new(),
             candidates_by_class: std::collections::HashMap::new(),
@@ -70,7 +70,7 @@ impl ReaReport {
             patch_path: None,
             manifest_path: None,
             reverted: false,
-            notes: Vec::new(),
+            notes: vec!["Linear sweep does not verify code locations; matches may be data or padding. Review each candidate before applying.".to_string()],
         }
     }
 }
@@ -79,10 +79,7 @@ impl ReaReport {
 ///
 /// `max_bytes_per_section` bounds how much of each section is scanned. The
 /// default is generous (1 MiB) but never unbounded.
-pub fn analyze(
-    game: &GameInfo,
-    max_bytes_per_section: usize,
-) -> Result<(Vec<candidates::Candidate>, ReaReport)> {
+pub fn analyze(game: &GameInfo, max_bytes_per_section: usize) -> Result<(ReaReport, String)> {
     if game.binary_format != crate::config::BinaryFormat::PE {
         bail!(
             "REA currently only scans PE binaries; {:?} is {:?}",
@@ -90,16 +87,10 @@ pub fn analyze(
             game.binary_format
         );
     }
-    let machine = match game.architecture {
-        crate::config::Architecture::X86 => 0x014C,
-        crate::config::Architecture::X64 => 0x8664,
-        crate::config::Architecture::ARM64 => 0xAA64,
-        _ => 0x014C,
-    };
-    let bitness = if matches!(game.architecture, crate::config::Architecture::X64) {
-        64
-    } else {
-        32
+    let (machine, bitness) = match game.architecture {
+        crate::config::Architecture::X86 => (0x014C, 32),
+        crate::config::Architecture::X64 => (0x8664, 64),
+        _ => bail!("REA only supports x86 and x86-64 PE binaries"),
     };
 
     let data = std::fs::read(&game.path)
@@ -127,6 +118,12 @@ pub fn analyze(
             continue;
         }
         let limit = max_bytes_per_section.min(raw);
+        if limit < raw {
+            report.notes.push(format!(
+                "Scan limit: {} was scanned for {} of {} file-backed bytes.",
+                section.name, limit, raw
+            ));
+        }
         let raw_offset = section.raw_offset as usize;
         if raw_offset + limit > data.len() {
             continue;
@@ -150,7 +147,6 @@ pub fn analyze(
     }
 
     report.candidates_total = all_candidates.len();
-    report.candidates = all_candidates.clone();
     for c in &all_candidates {
         *report
             .candidates_by_kind
@@ -162,5 +158,6 @@ pub fn analyze(
             .or_insert(0) += 1;
     }
 
-    Ok((all_candidates, report))
+    report.candidates = all_candidates;
+    Ok((report, crate::hash::sha256_hex(&data)))
 }
