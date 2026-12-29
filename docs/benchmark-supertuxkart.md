@@ -90,4 +90,15 @@ counts, then crashed on shutdown. A backtrace from stock placed the fault in
 mesh destruction after timing ended. This is usable replay timing evidence;
 it does not establish a stable release build or a verified performance win.
 
+### Uncapped follow-up
+
+Eight more timed replays with VSync disabled all exited normally with
+`libGL.so.1` preloaded in both variants. The game reported three different
+window sizes despite identical requested dimensions. Three runs (stock 1,
+stock 3, and modified 4) did not match the original 949×1028 window; the
+remaining two stock and three modified runs were too variable to establish
+a win. This follow-up is excluded from the published chart. For a rerun,
+verify the actual window dimensions after each launch before collecting a
+comparison set.
+
 [release]: https://github.com/supertuxkart/stk-code/releases/tag/1.5
