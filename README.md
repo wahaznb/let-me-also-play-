@@ -1,30 +1,61 @@
-# Game Opt Tool
+# Game Opt Tool · game performance investigations
 
-A local command-line tool for investigating and testing fixes for single-player
-games you own. Start with community fixes for the symptom you see, then use the
-optional frame-time tools to check whether a change helped.
+**Did a change actually make the game smoother?** This Rust CLI compares
+frame times, samples CPU hotspots in Windows games running under Wine, and
+records reversible binary experiments. It runs locally on games you own.
 
-For binary experiments, REA proposes length-preserving edits in PE x86/x86-64
-files. Review the proposed locations before applying a spec to a copy. REA
-never launches the game, measures frame times, or proves a speedup.
+[Reproduce the numbers](#reproduce-the-numbers) · [Full benchmark](docs/benchmark-supertuxkart.md) · [Install](INSTALL.md) · [Measurement guide](METRICS.md) · [Patch workflow](WORKFLOW.md)
 
-```text
-scan → review candidates → emit guarded patch spec → patch a copy → manifest → exact revert
+## SuperTuxKart: does a faster lookup help the slowest frames?
+
+CPU sampling led us to scene animation and level-of-detail (LOD) checks.
+We replaced a tree lookup with a search of the existing list of child nodes,
+then replayed Black Forest with both builds. Median average FPS barely moved
+(142.02 → 142.23). The slowest frames told a mixed story: **p99 worsened
+from 8.90 to 9.04 ms**, while the 1% low rose from 90.94 to 92.74 FPS.
+Both builds crashed on exit after saving complete reports. We rejected the
+change. A separate driver experiment under Wine also showed no reliable win.
+
+![Every measured run, with stock and changed median p99 engine frame times](docs/supertuxkart-p99.svg)
+
+## Reproduce the numbers
+
+Use Rust and Python 3 to reanalyze the [captured timings](benchmarks/supertuxkart).
+No game, GPU, or Ghidra installation is needed for this demo.
+
+```sh
+cargo build --locked
+python3 benchmarks/supertuxkart/report.py target/debug/game-opt-tool --svg replay.svg
 ```
 
-If you read only two sections, read [The loop](#the-loop-in-six-steps) and
-[What "safe" means](#what-safe-means-and-what-it-does-not-mean).
+For one pair of runs, use just the CLI:
 
-## Why this exists
+```sh
+target/debug/game-opt-tool compare \
+  --baseline benchmarks/supertuxkart/lod/a1.csv \
+  --patched benchmarks/supertuxkart/lod/b1.csv
+```
 
-Most "game optimizer" tools either make unverifiable claims or quietly change
-behavior. I wanted the opposite: a small tool where every byte change is
-recorded, tied to the exact build that was scanned, and reversible from a
-manifest. If a candidate turns out to be wrong, I want to put the file back
-exactly, not reinstall the game.
+This reproduces the **analysis**. To collect new timings, see the
+[replay setup and limitations](docs/benchmark-supertuxkart.md). These are
+engine-loop durations, not display presentation times. Compare within each
+experiment, not between Wine and native Linux.
 
-I test it on single-player games I own, primarily Deus Ex (2000). It is not for
-multiplayer, anti-cheat, DRM circumvention, or redistributing game assets.
+## Investigate your own game
+
+1. [Capture frame times](#optional-measurement) for the same route several times.
+2. Run `sample --game Game.exe --duration 20 --no-ghidra` during gameplay on Linux.
+   CPU samples don't measure waits or GPU time.
+3. [Inspect one hot address](#decompile-a-function), test one change and repeat
+   the route. Keep the original settings and a rollback path.
+
+The static scanner below is a separate, optional workflow for PE x86/x64.
+It proposes unverified locations. It cannot tell you which edits improve frame
+times. Read [the safety limits](#what-safe-means-and-what-it-does-not-mean)
+before using a patch.
+
+<details>
+<summary>Optional binary workflow: scan, review, patch a copy, and revert</summary>
 
 ## The loop in six steps
 
@@ -136,7 +167,7 @@ instead of forcing a restore.
 manifest ──► verify patched file ──► restore original bytes ──► verify result
 ```
 
-## Quick start
+## Patch workflow example
 
 ```bash
 # Build
@@ -184,6 +215,8 @@ Optional backup commands for a file you intend to overwrite in place:
 ./target/release/game-opt-tool revert --game /tmp/Game.exe
 ```
 
+</details>
+
 ## Commands
 
 | Command | What it does today |
@@ -195,7 +228,7 @@ Optional backup commands for a file you intend to overwrite in place:
 | `revert --game <file> [--backup <manifest>] [--dry-run]` | Restores the newest or a specific verified backup. |
 | `doctor [--game <path>]` | Checks config, tools, binary, backup directory, and the sampling probe. |
 | `analyze --game <path> [--log <csv>] [--log-dir <dir>]` | Detects format/architecture; adds measured statistics only if you give it a log. |
-| `decompile --game <path> [--address <hex>] [--assembly] [--json]` | Decompiles one function with Ghidra; defaults to the entry point. |
+| `decompile --game <path> [--address <hex>] [--focused] [--assembly] [--json]` | Decompiles one function with Ghidra; focused mode requires an x64 PE address. |
 | `patch --game <path> --output <file> [--spec <json>] [--manifest <json>] [--dry-run] [--json]` | Applies a hand-written spec, or writes a byte-identical copy when no spec is supplied. |
 | `verify --original <a> --patched <b>` | Compares bytes only; runtime equivalence is not implemented. |
 | `profile --game <path> [--log <csv>] [--log-dir <dir>] [--frames N] [--json]` | Optional MangoHud frame-time statistics. Not part of REA. |
@@ -264,6 +297,25 @@ sampler sees self CPU time only; it is blind to GPU time, blocked time, and
 kernel time. A hot function is a hypothesis, not a proven frame-time win.
 
 ## Decompile a function
+
+For a large Windows x64 game, start with an address from `sample --no-ghidra`.
+Use the reported virtual **address**, not the offset:
+
+```sh
+target/debug/game-opt-tool decompile --game Game.exe --address 0x1410E3F99 --focused
+```
+
+`--focused` skips global auto-analysis and starts disassembly at the beginning
+of the matching PE runtime-function range. It requires a unique file-backed
+executable range up to 1 MiB. Some functions have no entry, and one entry may
+describe only a fragment. Expect less context for types and calls. If no
+range matches, the command stops rather than retrying a full analysis.
+
+**Mortal Shell case study:** full analysis ran out of Java heap at 2 and 3 GiB.
+With Ghidra 12.2 and a 2 GiB heap, a focused run returned pseudocode and
+130 assembly lines for the sampled address in 28.6 seconds. The code polls a
+result and checks elapsed time. This is an investigation lead, not proof of
+what caused a stutter. The example address is build-specific.
 
 `decompile` runs Ghidra in headless mode, imports the binary into a temporary
 project, and prints the pseudocode and signature. With no `--address`, it uses
@@ -353,8 +405,8 @@ no log is available, and `verify` never reports a changed binary as runtime-safe
 cargo test
 ```
 
-The default suite skips the real
-Ghidra decompilation check; it needs Ghidra, JDK 25, and a game binary.
+The default suite skips the real Ghidra checks; they need Ghidra, a matching
+JDK, and a game binary.
 
 The suite covers SHA-256 vectors, backup/restore round-trips, tampered and
 truncated backups, symlink refusal, permission preservation, PE/ELF/Mach-O
@@ -372,6 +424,10 @@ export GHIDRA_INSTALL_DIR="$HOME/.local/opt/ghidra_12.2_PUBLIC"
 export GAME_OPT_TEST_BINARY="/path/to/your/game/DeusEx.exe"
 cargo test --test cli_decompile \
   decompiles_a_real_binary_entry_point -- --ignored
+
+# Windows x64 game and a sampled instruction VA from that same build
+GAME_OPT_TEST_PE64="/path/to/Game.exe" GAME_OPT_TEST_SAMPLE_VA=0x1410E3F99 \
+  cargo test --test cli_decompile focused_decompile_includes_real_sample -- --ignored
 ```
 
 ## Documentation

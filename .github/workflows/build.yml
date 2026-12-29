@@ -90,6 +90,11 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo test --all-targets
+      - name: Reproduce the SuperTuxKart chart from recorded frames
+        run: |
+          cargo build --locked
+          python3 benchmarks/supertuxkart/report.py target/debug/game-opt-tool --svg replay.svg
+          diff -u docs/supertuxkart-p99.svg replay.svg
 
   test-macos:
     runs-on: macos-latest

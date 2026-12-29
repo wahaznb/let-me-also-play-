@@ -3,6 +3,18 @@
 **Result:** Neither forcing Mesa's threaded OpenGL option nor simplifying
 level-of-detail child lookup yielded a verified improvement on this replay.
 
+## Recalculate the results
+
+From the repository root, `cargo build --locked` followed by
+`python3 benchmarks/supertuxkart/report.py target/debug/game-opt-tool --svg replay.svg`
+recomputes all medians and the chart using the CLI's `compare` command.
+Each CSV contains one column of measured main-loop durations in milliseconds.
+The files `a1.csv` through `a3.csv` are controls; `b1.csv` through `b3.csv`
+are experiments. Each dot is one run, not an average across frames from
+multiple runs.
+
+![p99 frame times for every trial](supertuxkart-p99.svg)
+
 ## Threaded OpenGL setup
 
 - Official [SuperTuxKart 1.5 Windows x86-64 build][release] under Wine.
