@@ -1,10 +1,9 @@
 # SuperTuxKart 1.5: Black Forest replay
 
-**Result:** Forcing Mesa's threaded OpenGL option did not improve this replay
-on the test machine. This is a completed benchmark trial, not a verified
-optimization or a binary patch.
+**Result:** Neither forcing Mesa's threaded OpenGL option nor simplifying
+level-of-detail child lookup yielded a verified improvement on this replay.
 
-## Setup
+## Threaded OpenGL setup
 
 - Official [SuperTuxKart 1.5 Windows x86-64 build][release] under Wine.
 - AMD Radeon Renoir with Mesa 26.3.1, OpenGL, audio disabled.
@@ -49,5 +48,34 @@ with 1,133 inside the game executable and none reported lost. Mapping the
 top sampled addresses to the shipped debug symbols highlighted scene
 animation and level-of-detail work. CPU self-time identifies code worth
 investigating; it does not explain which frames overran their budget.
+
+## Level-of-detail lookup trial
+
+This separate native Linux trial used the SuperTuxKart 1.5 source tag, GCC
+16.2.1, a Release build, and the same release assets and Black Forest replay
+for both builds. The experimental build looked up level-of-detail children in
+the existing vector of child pointers instead of maintaining a separate
+`std::set`. It kept the existing child selection and traversal order.
+
+After one warmup per build, run order was stock, modified, modified, stock,
+stock, modified. The game reported the same graphics settings and 949×1028
+window for all six runs.
+
+| Run | Average FPS | p99 frame time (ms) | 1% low FPS |
+|---|---:|---:|---:|
+| Stock 1 | 142.93 | 8.51 | 98.05 |
+| Modified 1 | 142.23 | 8.87 | 99.54 |
+| Modified 2 | 142.04 | 9.04 | 89.71 |
+| Stock 2 | 142.02 | 8.90 | 90.94 |
+| Stock 3 | 141.47 | 13.80 | 69.03 |
+| Modified 3 | 142.54 | 9.10 | 92.74 |
+| **Stock median** | **142.02** | **8.90** | **90.94** |
+| **Modified median** | **142.23** | **9.04** | **92.74** |
+
+The median changes were small and mixed relative to stock run-to-run variation.
+Both builds completed the timed replay and wrote reports with matching frame
+counts, then crashed on shutdown. A backtrace from stock placed the fault in
+mesh destruction after timing ended. This is usable replay timing evidence;
+it does not establish a stable release build or a verified performance win.
 
 [release]: https://github.com/supertuxkart/stk-code/releases/tag/1.5
