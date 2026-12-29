@@ -151,6 +151,10 @@ enum Command {
         #[arg(long)]
         assembly: bool,
 
+        /// Limit disassembly to the x64 PE runtime range containing --address
+        #[arg(long, requires = "address")]
+        focused: bool,
+
         /// Print machine-readable JSON instead of text
         #[arg(long)]
         json: bool,
@@ -403,10 +407,11 @@ async fn dispatch(cli: Cli) -> Result<()> {
             game,
             address,
             assembly,
+            focused,
             json,
         }) => {
             info!("Decompiling game: {:?}", game);
-            decompile_game(&game, address.as_deref(), assembly, json).await?;
+            decompile_game(&game, address.as_deref(), assembly, focused, json).await?;
         }
         Some(Command::Patch {
             game,
@@ -1093,6 +1098,7 @@ async fn decompile_game(
     game_path: &Path,
     address: Option<&str>,
     show_assembly: bool,
+    focused: bool,
     json: bool,
 ) -> Result<()> {
     use decompiler::{parse_hex_address, Decompiler};
@@ -1110,6 +1116,14 @@ async fn decompile_game(
 
     let decompiler = Decompiler::new()?;
     let function = match parsed_address {
+        Some(value) if focused => {
+            let data = tokio::fs::read(&game.path).await?;
+            let range = patcher::pe::PeInfo::parse(&data)?.runtime_range(&data, value)?;
+            drop(data);
+            decompiler
+                .decompile_range(&game, value, Some(range))
+                .await?
+        }
         Some(value) => decompiler.decompile_function(&game, value).await?,
         None => decompiler.decompile_entry(&game).await?,
     };

@@ -130,6 +130,7 @@ async fn run_headless(command: &mut Command) -> Result<std::process::Output> {
 /// simple so the Rust side can parse it without a Java/JSON dependency.
 const DECOMPILE_SCRIPT: &str = r#"
 import ghidra.app.script.GhidraScript;
+import ghidra.app.cmd.disassemble.DisassembleCommand;
 import ghidra.app.decompiler.DecompInterface;
 import ghidra.app.decompiler.DecompileResults;
 import ghidra.program.model.address.Address;
@@ -152,6 +153,25 @@ public class GameOptDecompile extends GhidraScript {
         Address address = toAddr(args[0]);
         if (address == null) {
             throw new RuntimeException("Invalid address: " + args[0]);
+        }
+
+        if (args.length == 4) {
+            Address start = toAddr(args[2]);
+            Address last = toAddr(args[3]);
+            var bounds = currentProgram.getAddressFactory().getAddressSet(start, last);
+            var command = new DisassembleCommand(start, bounds, true);
+            if (!command.applyTo(currentProgram, monitor))
+                throw new RuntimeException("Focused disassembly failed: " + command.getStatusMsg());
+            var decoded = command.getDisassembledAddressSet();
+            if (!decoded.contains(start) || !decoded.contains(address) || !bounds.contains(decoded))
+                throw new RuntimeException("Sample outside decoded runtime range at " + address);
+            Function local = getFunctionAt(start);
+            if (local == null)
+                local = createFunction(start, null);
+            if (local == null)
+                throw new RuntimeException("Cannot create focused function at " + start);
+            // The PE loader may have created a one-byte placeholder at entry.
+            local.setBody(decoded);
         }
 
         Function function = getFunctionAt(address);
@@ -374,6 +394,15 @@ impl Decompiler {
         game: &GameInfo,
         address: u64,
     ) -> Result<DecompiledFunction> {
+        self.decompile_range(game, address, None).await
+    }
+
+    pub async fn decompile_range(
+        &self,
+        game: &GameInfo,
+        address: u64,
+        range: Option<(u64, u64)>,
+    ) -> Result<DecompiledFunction> {
         info!("Decompiling 0x{:X} from {}", address, game.path.display());
 
         let workspace =
@@ -390,13 +419,24 @@ impl Decompiler {
             .arg(GHIDRA_PROJECT_NAME)
             .arg("-import")
             .arg(&game.path)
-            .arg("-overwrite")
+            .arg("-overwrite");
+        if range.is_some() {
+            command.arg("-noanalysis");
+        }
+        command
             .arg("-scriptPath")
             .arg(&script_dir)
             .arg("-postScript")
             .arg("GameOptDecompile.java")
             .arg(format!("0x{:X}", address))
-            .arg(&output_path)
+            .arg(&output_path);
+        if let Some((start, last)) = range {
+            info!("Focused PE range 0x{start:X}..=0x{last:X}; global analysis disabled");
+            command
+                .arg(format!("0x{start:X}"))
+                .arg(format!("0x{last:X}"));
+        }
+        command
             .arg("-deleteProject")
             .current_dir(workspace.root())
             .stdin(Stdio::null())
@@ -493,7 +533,11 @@ impl Decompiler {
             .map(|version| format!(" This Ghidra release requires Java {version}."))
             .unwrap_or_default();
 
-        if combined.contains("unsupported java version")
+        if combined.contains("OutOfMemoryError") {
+            "\nGhidra exhausted Java memory. Increasing the timeout will not help. \
+             For x64 PE use decompile --focused --address <VA>, or sample --no-ghidra."
+                .into()
+        } else if combined.contains("unsupported java version")
             || combined.contains("Unable to prompt user for JDK path")
             || combined.contains("Failed to find a supported JDK")
         {

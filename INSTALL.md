@@ -134,6 +134,7 @@ CI builds Windows (MSVC and GNU), Linux, and macOS artifacts on every push.
 | `Ghidra not found` | Set `GHIDRA_INSTALL_DIR` to the directory containing `support/analyzeHeadless`. |
 | `Ghidra rejected the configured Java` | Use a full JDK 25; check that `$JAVA_HOME/bin/javac` exists. |
 | `Ghidra produced no decompilation result` | The address may not be a function. Try a known address with `--address`. |
+| `OutOfMemoryError` during analysis | For Windows x64, use `sample --no-ghidra` and pass a reported VA to `decompile --game Game.exe --focused --address <VA>`. A longer timeout will not increase heap space. |
 | `perf_event_open` permission denied | Lower `perf_event_paranoid` to 2 or less, or use your distribution's `perf` capability setup. |
 | `No MangoHud CSV logs found` | Check that the log folder contains a CSV with an `fps` or `frametime` header. |
 

@@ -305,6 +305,51 @@ impl PeInfo {
         self.certificate_directory.1 > 0
     }
 
+    /// Inclusive VA bounds of one x64 RUNTIME_FUNCTION. This can be a
+    /// fragment, not the entire source function. Never guess across gaps.
+    pub fn runtime_range(&self, data: &[u8], address: u64) -> Result<(u64, u64)> {
+        if !self.is_64 || self.machine != 0x8664 {
+            bail!("Focused analysis requires an x86-64 PE image");
+        }
+        let target = self.va_to_rva(address)?;
+        // PE32+ exception directory, index 3. Section names are not authoritative.
+        const DIRECTORY: usize = 112 + 3 * 8;
+        if usize::from(self.optional_header_size) < DIRECTORY + 8
+            || read_u32(data, self.optional_header_offset + 108)? < 4
+        {
+            bail!("Missing PE exception directory");
+        }
+        let directory = self.optional_header_offset + DIRECTORY;
+        let rva = read_u32(data, directory)?;
+        let size = read_u32(data, directory + 4)? as usize;
+        if size == 0 || size % 12 != 0 {
+            bail!("Missing or invalid x64 runtime function table");
+        }
+        let (_, offset) = self.map_rva_range(rva, size)?;
+        let mut found = None;
+        for entry in (offset..offset + size).step_by(12) {
+            let start = read_u32(data, entry)?;
+            let end = read_u32(data, entry + 4)?;
+            if !(start..end).contains(&target) {
+                continue;
+            }
+            if found.is_some() {
+                bail!("Ambiguous runtime function ranges at 0x{address:X}");
+            }
+            let (section, _) = self.map_rva_range(start, (end - start) as usize)?;
+            if !section.is_executable() || end > self.size_of_image || end - start > 1024 * 1024 {
+                bail!("Invalid or oversized runtime function at 0x{address:X}");
+            }
+            let va = |rva: u32| {
+                self.image_base
+                    .checked_add(u64::from(rva))
+                    .context("Function VA overflow")
+            };
+            found = Some((va(start)?, va(end - 1)?));
+        }
+        found.context("No runtime function covers this address; omit --focused for full analysis")
+    }
+
     /// Map a virtual address to an RVA.
     pub fn va_to_rva(&self, va: u64) -> Result<u32> {
         let rva = va
@@ -701,6 +746,39 @@ mod tests {
         assert!(pe.is_64);
         assert_eq!(pe.machine, 0x8664);
         assert_eq!(pe.image_base, 0x0000_0001_4000_0000);
+    }
+
+    #[test]
+    fn focused_range_uses_half_open_x64_runtime_entries() {
+        let mut bytes = pe64();
+        let base = 0x140000000;
+        let lookup =
+            |data: &[u8], rva| PeInfo::parse(data).unwrap().runtime_range(data, base + rva);
+        assert!(lookup(&bytes, 0x1002).is_err());
+        let directory = 0x98 + 112 + 3 * 8;
+        bytes[directory..directory + 4].copy_from_slice(&0x1080u32.to_le_bytes());
+        bytes[directory + 4..directory + 8].copy_from_slice(&12u32.to_le_bytes());
+        bytes[0x480..0x484].copy_from_slice(&0x1000u32.to_le_bytes());
+        bytes[0x484..0x488].copy_from_slice(&0x1008u32.to_le_bytes());
+        bytes[0x488..0x48c].copy_from_slice(&0x1090u32.to_le_bytes());
+        assert_eq!(
+            lookup(&bytes, 0x1002).unwrap(),
+            (base + 0x1000, base + 0x1007)
+        );
+        assert!(lookup(&bytes, 0x1008).is_err());
+        bytes[directory + 4..directory + 8].copy_from_slice(&24u32.to_le_bytes());
+        bytes.copy_within(0x480..0x48c, 0x48c);
+        assert!(lookup(&bytes, 0x1002)
+            .unwrap_err()
+            .to_string()
+            .contains("Ambiguous"));
+        bytes[directory + 4..directory + 8].copy_from_slice(&12u32.to_le_bytes());
+        bytes[0x484..0x488].copy_from_slice(&0x1200u32.to_le_bytes());
+        assert!(lookup(&bytes, 0x1002).is_err());
+        assert!(PeInfo::parse(&pe32())
+            .unwrap()
+            .runtime_range(&pe32(), 0x401002)
+            .is_err());
     }
 
     #[test]
