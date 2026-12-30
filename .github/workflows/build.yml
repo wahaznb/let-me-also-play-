@@ -95,6 +95,10 @@ jobs:
           cargo build --locked
           python3 benchmarks/supertuxkart/report.py target/debug/game-opt-tool --svg replay.svg
           diff -u docs/supertuxkart-p99.svg replay.svg
+      - name: Reproduce the Xonotic chart from recorded frames
+        run: |
+          python3 benchmarks/xonotic/report.py target/debug/game-opt-tool --svg xonotic.svg
+          diff -u docs/xonotic-p99.svg xonotic.svg
 
   test-macos:
     runs-on: macos-latest

@@ -4,7 +4,7 @@
 frame times, samples CPU hotspots in Windows games running under Wine, and
 records reversible binary experiments. It runs locally on games you own.
 
-[Reproduce the numbers](#reproduce-the-numbers) · [Full benchmark](docs/benchmark-supertuxkart.md) · [Install](INSTALL.md) · [Measurement guide](METRICS.md) · [Patch workflow](WORKFLOW.md)
+[Reproduce the numbers](#reproduce-the-numbers) · [SuperTuxKart](docs/benchmark-supertuxkart.md) · [Xonotic](docs/benchmark-xonotic.md) · [Install](INSTALL.md) · [Measurement guide](METRICS.md) · [Patch workflow](WORKFLOW.md)
 
 ## SuperTuxKart: does a faster lookup help the slowest frames?
 
@@ -22,14 +22,23 @@ warmup, **all four pairs favored the default** on p99.
 
 ![Every measured run, with stock and changed median p99 engine frame times](docs/supertuxkart-p99.svg)
 
+## Xonotic: does tuning the busiest function help?
+
+The client script interpreter accounted for 34% of CPU samples inside
+the executable. We rebuilt its source file using branch counts from a
+different demo. Across eight runs of the same 35,534-frame replay, the
+candidate improved p99 in only one pair. Median p99 went from **3.58 to
+3.72 ms**. [See the paired chart, visual checks and build recipe](docs/benchmark-xonotic.md).
+
 ## Reproduce the numbers
 
-Use Rust and Python 3 to reanalyze the [captured timings](benchmarks/supertuxkart).
+Use Rust and Python 3 to reanalyze the [28 captured runs](benchmarks).
 No game, GPU, or Ghidra installation is needed for this demo.
 
 ```sh
 cargo build --locked
 python3 benchmarks/supertuxkart/report.py target/debug/game-opt-tool --svg replay.svg
+python3 benchmarks/xonotic/report.py target/debug/game-opt-tool --svg xonotic.svg
 ```
 
 For one pair of runs, use just the CLI:
@@ -40,10 +49,9 @@ target/debug/game-opt-tool compare \
   --patched benchmarks/supertuxkart/lod/b1.csv
 ```
 
-This reproduces the **analysis**. To collect new timings, see the
-[replay setup and limitations](docs/benchmark-supertuxkart.md). These are
-engine-loop durations, not display presentation times. Compare within each
-experiment, not between Wine and native Linux.
+This reproduces the **analysis**. Each game's report describes how to
+collect new timings. The traces measure engine-loop durations. Compare
+within each experiment; display latency and GPU time are separate metrics.
 
 ## Investigate your own game
 

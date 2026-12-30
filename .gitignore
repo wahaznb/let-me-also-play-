@@ -37,6 +37,7 @@
 !benchmarks/supertuxkart/glthread/[ab][1-3].csv
 !benchmarks/supertuxkart/lod/[ab][1-3].csv
 !benchmarks/supertuxkart/headless/[ab][1-4].csv
+!benchmarks/xonotic/[ab][1-4].csv
 *.log
 logs/
 mangohud_*
