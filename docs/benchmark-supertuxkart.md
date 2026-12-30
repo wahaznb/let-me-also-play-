@@ -1,7 +1,8 @@
 # SuperTuxKart 1.5: Black Forest replay
 
-**Result:** Neither forcing Mesa's threaded OpenGL option nor simplifying
-level-of-detail child lookup yielded a verified improvement on this replay.
+**Result:** None of three changes reliably improved this replay. In the
+[fixed-resolution trial](#disabling-opengl-threading), an apparent
+16.5% reduction in p99 disappeared in all four confirmation pairs.
 
 ## Recalculate the results
 
@@ -9,9 +10,9 @@ From the repository root, `cargo build --locked` followed by
 `python3 benchmarks/supertuxkart/report.py target/debug/game-opt-tool --svg replay.svg`
 recomputes all medians and the chart using the CLI's `compare` command.
 Each CSV contains one column of measured main-loop durations in milliseconds.
-The files `a1.csv` through `a3.csv` are controls; `b1.csv` through `b3.csv`
-are experiments. Each dot is one run, not an average across frames from
-multiple runs.
+Files starting with `a` are controls and those starting with `b` are
+experiments. The number identifies the pair. Each dot is one run. Compare
+only within an experiment: the renderer setup and frame limits differ.
 
 ![p99 frame times for every trial](supertuxkart-p99.svg)
 
@@ -101,4 +102,75 @@ a win. This follow-up is excluded from the published chart. For a rerun,
 verify the actual window dimensions after each launch before collecting a
 comparison set.
 
+## Disabling OpenGL threading
+
+An uncapped stock replay spent a median 1.54 ms per frame in the engine's
+`Sync Stall` marker. We tested whether disabling Mesa's OpenGL worker thread
+would shorten the wait. The first two launches doubled as warmups: p99 fell
+from 6.97 to 5.82 ms, but the median wait **rose** to 1.80 ms. We excluded
+both warmups and reversed the starting order for confirmation.
+
+| Pair | Order | Default p99 (ms) | Thread off p99 (ms) | Default 1% low | Thread off 1% low |
+|---|---|---:|---:|---:|---:|
+| 1 | B, A | 7.93 | 8.44 | 109.93 | 101.31 |
+| 2 | A, B | 6.25 | 8.42 | 133.44 | 102.08 |
+| 3 | A, B | 6.74 | 6.87 | 125.87 | 126.05 |
+| 4 | B, A | 5.49 | 6.20 | 160.20 | 136.49 |
+| **Median** | | **6.49** | **7.64** | **129.65** | **114.07** |
+
+The same native stock executable completed all eight runs at 1280×720 with
+identical reported settings. A thread named `supertuxka:gl0` was present
+in every default run (A) and absent with `mesa_glthread=false` (B). Median
+average FPS fell from 246.05 to 240.64. Every pair favored the default on
+p99. Performance also drifted over time, and a separate download finished
+during the batch. These results reject the proposed override for this
+setup; they don't establish a universal cost for disabling threading.
+
+### Keeping the replay at 1280×720 on a tiling desktop
+
+For this native Linux experiment we used Gamescope 3.17.4 with a
+headless display and X11 inside it. This kept the desktop compositor from
+resizing the game. The game still rendered on the Radeon GPU. The host was
+a Ryzen 5 5600H with integrated Radeon graphics, running Mesa 26.3.3.
+
+Use an unmodified [1.5 source tree][source] and matching release assets.
+Our CMake Release build used `BUILD_RECORDER=0` and `CHECK_ASSETS=OFF` with
+the assets supplied at runtime. Point `STK` at that executable and
+`SUPERTUXKART_DATADIR` at the extracted `stk-code` directory containing
+`data/`. Use a dedicated configuration and cache for the whole experiment:
+
+```bash
+work=$(mktemp -d)
+export XDG_CONFIG_HOME="$work/config" XDG_CACHE_HOME="$work/cache"
+export SUPERTUXKART_DATADIR=/path/to/stk-code
+STK=/path/to/supertuxkart
+conf="$XDG_CONFIG_HOME/supertuxkart/config-0.10"
+
+replay() {
+  env -u mesa_glthread gamescope --backend headless \
+    -w 1280 -h 720 -W 1280 -H 720 -- \
+    env SDL_VIDEODRIVER=x11 LD_PRELOAD=/usr/lib/libGL.so.1 "$@" \
+    "$STK" --benchmark --windowed --screensize=1280x720 \
+    --render-driver=opengl --no-sound
+}
+```
+
+Check the local path to `libGL.so.1` first. Run `replay` once to initialize
+the isolated profile. In `$conf/config.xml` set `swap-interval-vsync="0"`.
+Benchmark mode [skips the normal FPS throttle][throttle]. Save a copy of
+this configuration and restore it before each measured launch. Warm both
+variants and keep the cache. Use `replay` for the driver default and
+`replay mesa_glthread=false` for the override. The override applies only
+to that launch.
+
+Archive `$conf/stdout.log.*.csv` after every run. Check the game log for
+the hardware renderer and normal exit. Compare line 8 of each
+`stdout.log.perf-report-black_forest.csv` **in full** with the warmup:
+the first three fields must be `Values, 1280, 720` and all graphics fields
+must match. Check the frame count and duration as above. A headless
+replay measures engine performance; it cannot establish display latency
+or smoothness on a physical monitor.
+
 [release]: https://github.com/supertuxkart/stk-code/releases/tag/1.5
+[source]: https://github.com/supertuxkart/stk-code/tree/1fb491f507216c5d181ccd85f29ff08eca003827
+[throttle]: https://github.com/supertuxkart/stk-code/blob/1fb491f507216c5d181ccd85f29ff08eca003827/src/main_loop.cpp#L711-L735

@@ -10,8 +10,9 @@ import subprocess
 
 HERE = Path(__file__).resolve().parent
 EXPERIMENTS = {
-    "glthread": ("Wine · OpenGL threading", 3),
-    "lod": ("Linux · LOD lookup", 3),
+    "glthread": ("Wine · OpenGL threading", "on", 3),
+    "lod": ("Linux · LOD lookup", "change", 3),
+    "headless": ("Headless · GL threading", "off", 4),
 }
 METRICS = ("avg_fps", "p99_frame_time_ms", "low_1pct_fps")
 
@@ -74,10 +75,10 @@ def main():
     args = parser.parse_args()
     results = []
     print(f"{'SuperTuxKart 1.5 · per-run medians':36} {'Avg FPS':>8} {'p99 ms':>8} {'1% low':>8}")
-    for folder, (name, count) in EXPERIMENTS.items():
+    for folder, (name, change, count) in EXPERIMENTS.items():
         groups = measure(args.binary.resolve(strict=True), HERE / folder, count)
         for key, rows in groups.items():
-            label = name + (" · stock" if key == "baseline" else " · change")
+            label = name + (" · stock" if key == "baseline" else f" · {change}")
             print(f"{label:36}", *(f"{value:8.2f}" for value in describe(rows)))
             results.append((label, rows))
     if args.svg:

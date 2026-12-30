@@ -16,6 +16,10 @@ from 8.90 to 9.04 ms**, while the 1% low rose from 90.94 to 92.74 FPS.
 Both builds crashed on exit after saving complete reports. We rejected the
 change. A separate driver experiment under Wine also showed no reliable win.
 
+In a [fixed-resolution follow-up](docs/benchmark-supertuxkart.md#disabling-opengl-threading),
+disabling OpenGL threading looked promising on the first launch. After
+warmup, **all four pairs favored the default** on p99.
+
 ![Every measured run, with stock and changed median p99 engine frame times](docs/supertuxkart-p99.svg)
 
 ## Reproduce the numbers
